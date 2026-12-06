@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Local Image Similarity Checker",
+  "version": "1.0",
+  "permissions": ["contextMenus", "notifications", "storage", "offscreen"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "options_page": "options.html",
+  "icons": { "128": "icon.png" },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+  },
+  "web_accessible_resources": [{
+    "resources": ["offscreen.html", "preview.html", "transformers/*.wasm", "transformers/*.mjs"],
+    "matches": ["<all_urls>"]
+  }]
+}
