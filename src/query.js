@@ -1,162 +1,204 @@
 // src/query.js
-import { pipeline, env } from '@xenova/transformers';
+// CLIP embedding pipeline + similarity search (Transformers.js v3).
+// Storage lives in ./db.js, pure vector math in ./similarity.js.
+import { pipeline, env, RawImage } from '@huggingface/transformers';
+import { loadAllEmbeddings, isValidRecord } from './db.js';
+import { scoreRecords, selectMatches, describeScores, splitEmbeddingBatch } from './similarity.js';
 
-env.useBrowserCache = true;
-env.allowLocalModels = false;
-if (env.backends?.onnx?.wasm) {
-  env.backends.onnx.wasm.numThreads = 1;
-  env.backends.onnx.wasm.wasmPaths = chrome.runtime.getURL('transformers/');
+const DEFAULT_MODEL = 'Xenova/clip-vit-base-patch32';
+
+// v3 swaps env.backends.onnx for onnxruntime-web's own env while importing and,
+// if wasmPaths is still empty, points it at a jsdelivr CDN — which MV3's
+// "script-src 'self'" CSP blocks (and which would break the "nothing leaves
+// your machine" promise). Point ORT at our copy of
+// ort-wasm-simd-threaded.jsep.{mjs,wasm} that vite copies into dist/transformers.
+const onnxEnv = env.backends?.onnx;
+if (onnxEnv?.wasm) {
+  onnxEnv.wasm.wasmPaths = chrome.runtime.getURL('transformers/');
+  // Extension pages are not cross-origin isolated, so there is no
+  // SharedArrayBuffer and ORT must run single-threaded.
+  onnxEnv.wasm.numThreads = 1;
 }
+env.allowLocalModels = false;
+env.useBrowserCache = true;
 
-const DB_NAME    = 'ImageEmbeddingDB';
-const DB_VERSION = 2;
-const STORE_NAME = 'embeddings';
-const HANDLES_STORE = 'handles';
+// Model id/device -> (onnx device, weight precision). 'webgpu-q4f16' runs on
+// WebGPU with 4-bit weights: ~2.3x smaller download and faster kernels, at a
+// small accuracy cost. q8 -> onnx/model_quantized.onnx (the only low-precision
+// file the CLIP repos ship); fp16/q4f16 need float activations.
+const DEVICE_DTYPE = Object.freeze({
+  wasm: 'q8',
+  webgpu: 'fp16',
+  'webgpu-q4f16': 'q4f16',
+});
 
-let dbPromise = null;
-export function openDB() {
-  if (dbPromise) return dbPromise;
-  dbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME, { keyPath: 'fileName' });
-      if (!db.objectStoreNames.contains(HANDLES_STORE)) db.createObjectStore(HANDLES_STORE);
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror   = () => { dbPromise = null; reject(req.error); };
-    req.onblocked = () => reject(new Error('IndexedDB upgrade blocked.'));
-  });
-  return dbPromise;
+/** Split a settings device id into the ORT device and weight precision. */
+function resolveDevice(deviceId) {
+  const dtype = DEVICE_DTYPE[deviceId] ?? DEVICE_DTYPE.wasm;
+  const device = deviceId?.startsWith('webgpu') ? 'webgpu' : 'wasm';
+  return { device, dtype };
 }
 
 let imageEmbedder = null;
-export async function getEmbedder() {
-  if (imageEmbedder) return imageEmbedder;
-  const tryLoad = opts => pipeline('image-feature-extraction', 'Xenova/clip-vit-base-patch32', opts);
-  try {
-    console.log('[Embedder] Trying WebGPU…');
-    imageEmbedder = await tryLoad({ quantized: true, device: 'webgpu' });
-    console.log('[Embedder] Using WebGPU.');
-  } catch (err) {
-    console.warn('[Embedder] WebGPU unavailable, using WASM:', err.message);
-    imageEmbedder = await tryLoad({ quantized: true });
+let embedderKey = null;
+
+/**
+ * Drop the loaded embedder so the next call re-reads the settings. Called when
+ * the user switches device/model in the popup.
+ * @returns {boolean} whether anything was loaded
+ */
+export function resetEmbedder(reason = '') {
+  if (!imageEmbedder) return false;
+  console.log(`[Embedder] Dropping "${embedderKey}"${reason ? ` (${reason})` : ''}.`);
+  imageEmbedder = null;
+  embedderKey = null;
+  return true;
+}
+
+/**
+ * Load (once) and return the CLIP image encoder.
+ *
+ * @param {{ device?: 'wasm'|'webgpu', model?: string }} [options]
+ */
+export async function getEmbedder({ device = 'wasm', model = DEFAULT_MODEL } = {}) {
+  const key = `${model}|${device}`;
+
+  if (imageEmbedder && key !== embedderKey) {
+    // Settings changed while a model was loaded. Switch rather than quietly
+    // reusing the old one — otherwise a WebGPU setting appears to do nothing
+    // until the whole browser is restarted.
+    console.warn(`[Embedder] Switching from "${embedderKey}" to "${key}".`);
+    imageEmbedder = null;
+    embedderKey = null;
   }
+  if (imageEmbedder) return imageEmbedder;
+
+  const { device: onnxDevice, dtype } = resolveDevice(device);
+  console.log(`[Embedder] Loading ${model} (device=${onnxDevice}, dtype=${dtype}, id=${device})…`);
+  try {
+    imageEmbedder = await pipeline('image-feature-extraction', model, { device: onnxDevice, dtype });
+  } catch (err) {
+    // v3 throws (rather than silently downloading fp32) when the GPU has no
+    // shader-f16 support or when navigator.gpu is missing entirely.
+    const hint = onnxDevice === 'webgpu'
+      ? ' WebGPU could not be used here (no adapter, or the GPU lacks fp16 support); set Device back to CPU (WASM) in the popup.'
+      : '';
+    throw new Error(`${err.message}${hint}`);
+  }
+  embedderKey = key;
+  console.log(`[Embedder] Ready (${key}).`);
   return imageEmbedder;
 }
 
-async function preprocess(blob, size = 224) {
-  const bmp = await createImageBitmap(blob);
-  const canvas = new OffscreenCanvas(size, size);
-  canvas.getContext('2d').drawImage(bmp, 0, 0, size, size);
-  bmp.close();
-  return canvas.convertToBlob({ type: 'image/jpeg', quality: 0.9 });
+export function getEmbedderKey() {
+  return embedderKey;
 }
 
-export async function computeEmbedding(blob) {
-  const embedder = await getEmbedder();
-  const resized = await preprocess(blob);
-  const url = URL.createObjectURL(resized);
+/**
+ * Longest edge we decode to before handing an image to CLIP.
+ *
+ * CLIP only ever sees 224×224, but decoding at 448 costs far less than decoding
+ * a 12 MP photo and resizing afterwards — Chromium's JPEG decoder can scale
+ * during decode (IDCT), which is the single biggest saving in the whole build.
+ */
+const PREPROCESS_MAX_EDGE = 448;
+
+/**
+ * Decode + downscale one image into a RawImage the CLIP processor understands.
+ *
+ * Passing a RawImage instead of a URL/blob avoids an encode → blob URL → fetch →
+ * decode round trip: the processor just resizes 448 → 224.
+ *
+ * @param {Blob} blob
+ * @returns {Promise<RawImage>}
+ */
+export async function prepareImage(blob, maxEdge = PREPROCESS_MAX_EDGE) {
+  let bitmap;
   try {
-    const output = await embedder(url);
-    return new Float32Array(output.data);
-  } finally {
-    URL.revokeObjectURL(url);
+    bitmap = await createImageBitmap(blob, { resizeWidth: maxEdge, resizeQuality: 'medium' });
+  } catch {
+    // Older decoders ignore the resize hints; fall back to a full decode.
+    bitmap = await createImageBitmap(blob);
   }
+
+  const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+
+  const canvas = new OffscreenCanvas(width, height);
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, width, height);
+  bitmap.close();
+
+  return RawImage.fromCanvas(canvas);
 }
 
-// Guard: any non-array/empty input returns 0 instead of throwing
-function cosineSimilarity(a, b) {
-  if (!a || !b || a.length === 0 || b.length === 0 || a.length !== b.length) return 0;
-  let dot = 0, na = 0, nb = 0;
-  for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i];
-    na  += a[i] * a[i];
-    nb  += b[i] * b[i];
-  }
-  if (na === 0 || nb === 0) return 0;
-  return dot / (Math.sqrt(na) * Math.sqrt(nb));
+/** Prepare a batch of blobs for embedding (parallel decodes). */
+export async function prepareImages(blobs) {
+  return Promise.all(blobs.map(blob => prepareImage(blob)));
 }
 
-export async function findSimilarImages(queryVector, topK = 5, threshold = 0.75) {
+/**
+ * Run already-prepared images through the model.
+ *
+ * @param {RawImage[]} images
+ * @param {{ device?: 'wasm'|'webgpu', model?: string }} [options]
+ * @returns {Promise<Float32Array[]>} one vector per image, in input order
+ */
+export async function embedPrepared(images, { device = 'wasm', model = DEFAULT_MODEL } = {}) {
+  if (!images || images.length === 0) return [];
+  const embedder = await getEmbedder({ device, model });
+  const output = await embedder(images);
+  return splitEmbeddingBatch(output.data, images.length);
+}
+
+/**
+ * Embed one or more images: decode → downscale → forward pass.
+ *
+ * @param {Blob[]} blobs
+ * @param {{ device?: 'wasm'|'webgpu', model?: string }} [options]
+ * @returns {Promise<Float32Array[]>}
+ */
+export async function computeEmbeddings(blobs, options = {}) {
+  if (!blobs || blobs.length === 0) return [];
+  const images = await prepareImages(blobs);
+  return embedPrepared(images, options);
+}
+
+export async function computeEmbedding(blob, options = {}) {
+  const [vector] = await computeEmbeddings([blob], options);
+  return vector;
+}
+
+/**
+ * Run a search and collect the calibration data that explains the score.
+ *
+ * `stats` describes the whole library distribution (so a threshold can be
+ * chosen from data), plus the top-1 margin — how much better the best hit is
+ * than the runner-up.
+ *
+ * @param {ArrayLike<number>} queryVector
+ * @param {{ topK?: number, threshold?: number }} [options]
+ */
+export async function searchLibrary(queryVector, { topK = 5, threshold = 0.75 } = {}) {
   const stored = await loadAllEmbeddings();
-  const results = [];
-  let skippedInvalid = 0;
-  for (const item of stored) {
-    // Filter out polluted records (missing or wrong-type vector)
-    if (!item.vector || typeof item.vector.length !== 'number' || item.vector.length === 0) {
-      skippedInvalid++;
-      continue;
-    }
-    const score = cosineSimilarity(queryVector, item.vector);
-    if (score >= threshold) results.push({ fileName: item.fileName, score });
-  }
+  const skippedInvalid = stored.filter(rec => !isValidRecord(rec)).length;
   if (skippedInvalid > 0) {
     console.warn(`[Search] Skipped ${skippedInvalid} invalid records (run build again to repair).`);
   }
-  return results.sort((a, b) => b.score - a.score).slice(0, topK);
+
+  const ranked = scoreRecords(queryVector, stored);
+  const matches = selectMatches(ranked, topK, threshold);
+  const stats = {
+    ...describeScores(ranked.map(entry => entry.score)),
+    threshold,
+    topK,
+    margin: ranked.length > 1 ? ranked[0].score - ranked[1].score : null,
+  };
+
+  return { matches, stats };
 }
 
-export async function saveEmbedding(record) {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    tx.objectStore(STORE_NAME).put(record);
-    tx.oncomplete = () => resolve();
-    tx.onerror    = () => reject(tx.error);
-  });
-}
-
-export async function getRecord(fileName) {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readonly');
-    const req = tx.objectStore(STORE_NAME).get(fileName);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror   = () => reject(req.error);
-  });
-}
-
-export async function loadAllEmbeddings() {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readonly');
-    const req = tx.objectStore(STORE_NAME).getAll();
-    req.onsuccess = () => resolve(req.result);
-    req.onerror   = () => reject(req.error);
-  });
-}
-
-export async function getAllIndexedNames() {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readonly');
-    const req = tx.objectStore(STORE_NAME).getAllKeys();
-    req.onsuccess = () => resolve(new Set(req.result)); // Set for O(1) lookups
-    req.onerror   = () => reject(req.error);
-  });
-}
-
-export async function clearEmbeddings() {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    tx.objectStore(STORE_NAME).clear();
-    tx.oncomplete = () => resolve();
-    tx.onerror    = () => reject(tx.error);
-  });
-}
-
-export async function deleteEmbeddings(fileNames) {
-  if (!fileNames || fileNames.length === 0) return;
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    for (const name of fileNames) {
-      store.delete(name);
-    }
-    tx.oncomplete = () => resolve();
-    tx.onerror    = () => reject(tx.error);
-  });
+export async function findSimilarImages(queryVector, topK = 5, threshold = 0.75) {
+  const { matches } = await searchLibrary(queryVector, { topK, threshold });
+  return matches;
 }

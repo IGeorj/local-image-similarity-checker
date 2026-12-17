@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Image Similarity</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      width: 340px; margin: 0; padding: 12px;
+      font: 13px system-ui; background: #1e1e1e; color: #ddd;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    h1 { font-size: 14px; margin: 0; }
+    .card { background: #252525; border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .card h2 { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: #888; margin: 0; }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .stat { font-family: ui-monospace, monospace; font-size: 12px; color: #8fb; }
+    .muted { color: #888; font-size: 11px; }
+    button { background: #3a7bd5; color: #fff; border: 0; border-radius: 5px; padding: 6px 10px; font: inherit; cursor: pointer; }
+    button.secondary { background: #3a3a3a; }
+    button.grow { flex: 1; }
+    button:disabled { background: #444; color: #888; cursor: not-allowed; }
+    #drop {
+      border: 1px dashed #4a4a4a; border-radius: 6px; padding: 14px 10px;
+      text-align: center; color: #999; cursor: pointer; user-select: none;
+      transition: border-color .15s, background .15s;
+    }
+    #drop:hover { border-color: #555; color: #bbb; }
+    #drop.dragover { border-color: #3a7bd5; background: #2a3442; color: #cfe0ff; }
+    label { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
+    input[type=range] { width: 120px; accent-color: #3a7bd5; }
+    input[type=number], select {
+      background: #1a1a1a; color: #ddd; border: 1px solid #3a3a3a;
+      border-radius: 4px; padding: 3px 5px; font: inherit;
+    }
+    input[type=number] { width: 64px; }
+    select { max-width: 200px; }
+    .value { font-family: ui-monospace, monospace; color: #ddd; min-width: 36px; text-align: right; }
+    #status { font-size: 11px; min-height: 14px; color: #aaa; }
+    #status.error { color: #f66; }
+    #status.ok { color: #8fb; }
+    .recent-item {
+      display: flex; justify-content: space-between; gap: 8px;
+      padding: 3px 6px; border-radius: 4px; cursor: pointer; font-size: 11px;
+    }
+    .recent-item:hover { background: #333; }
+    .recent-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .recent-meta { color: #8fb; font-family: ui-monospace, monospace; flex: 0 0 auto; }
+    #picker { display: none; }
+    footer { color: #666; font-size: 10px; text-align: center; }
+  </style>
+</head>
+<body>
+  <h1>Image Similarity</h1>
+
+  <div class="card">
+    <h2>Library</h2>
+    <div class="row"><span class="muted">Indexed images</span><span id="indexCount" class="stat">…</span></div>
+    <div class="row"><span class="muted">Folder</span><span id="folderName" class="muted">…</span></div>
+    <div class="row"><span class="muted">AI engine</span><span id="engine" class="muted">…</span></div>
+    <div class="row"><span class="muted">Index size</span><span id="indexSize" class="stat">…</span></div>
+    <div class="row"><span class="muted">Model cache</span><span id="modelCache" class="stat">…</span></div>
+    <div class="row">
+      <button id="openOptions" class="secondary grow">Manage library</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Find similar for a local image</h2>
+    <div id="drop" tabindex="0" role="button">Drop an image here, or click to choose</div>
+    <input type="file" id="picker" accept="image/*">
+    <div id="status"></div>
+  </div>
+
+  <div class="card">
+    <h2>Recent searches</h2>
+    <div id="recent"><span class="muted">Nothing yet.</span></div>
+  </div>
+
+  <div class="card">
+    <h2>Search settings</h2>
+    <label for="threshold">
+      <span>Threshold</span>
+      <span class="row"><input type="range" id="threshold" min="0" max="1" step="0.01"><span id="thresholdValue" class="value">0.75</span></span>
+    </label>
+    <label for="topK">Max matches <input type="number" id="topK" min="1" max="50" step="1"></label>
+    <label for="device">Device <select id="device"></select></label>
+    <label for="model">Model <select id="model"></select></label>
+    <label for="hideAiTab">Minimize the AI page window <input type="checkbox" id="hideAiTab"></label>
+    <label for="idleUnload">Unload model after
+      <select id="idleUnload" title="Free the model's memory automatically once it has been idle this long">
+        <option value="0">never</option>
+        <option value="5">5 min idle</option>
+        <option value="15">15 min idle</option>
+        <option value="30">30 min idle</option>
+        <option value="60">1 h idle</option>
+      </select>
+    </label>
+    <div class="muted">Device/model changes apply to the next search or index build.</div>
+  </div>
+
+  <footer>Right-click any web image → “Check my library for similar images”.</footer>
+
+  <script src="popup.js" type="module"></script>
+</body>
+</html>

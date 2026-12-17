@@ -1,8 +1,14 @@
 <!-- public/offscreen.html -->
 <!DOCTYPE html>
 <html>
-<head><title>Offscreen AI Engine</title></head>
+<head><meta charset="utf-8"><title>AI Engine</title></head>
 <body>
-  <script src="offscreen.js" type="module"></script>
+  <p style="font: 13px system-ui; color: #444; padding: 12px 12px 0; max-width: 40em;">
+    This page runs the CLIP model for the Local Image Similarity Checker.
+  </p>
+  <p id="hostNote" style="font: 12px ui-monospace, monospace; color: #666; padding: 4px 12px; max-width: 44em;">
+    Hosted in a tab. Keep it open (it can stay in the background) while indexing or searching.
+  </p>
+  <script src="boot.js"></script>
 </body>
 </html>

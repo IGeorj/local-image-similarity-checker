@@ -4,10 +4,17 @@
   <meta charset="utf-8">
   <title>Build Image Index</title>
   <style>
-    body { font: 14px system-ui; padding: 16px; background: #1e1e1e; color: #ddd; max-width: 900px; }
-    button { background: #3a7bd5; color: #fff; border: 0; padding: 6px 12px; border-radius: 4px; cursor: pointer; margin-right: 8px; }
-    button:disabled { background: #444; cursor: not-allowed; }
-    pre { background: #111; padding: 10px; border-radius: 4px; white-space: pre-wrap; }
+    * { box-sizing: border-box; }
+    body { font: 14px system-ui; padding: 24px; margin: 0 auto; max-width: 980px; background: #1e1e1e; color: #ddd; }
+    h1 { font-size: 18px; margin: 0 0 16px; }
+    h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #8fb; margin: 0 0 10px; font-weight: 600; }
+    .card { background: #252525; border-radius: 8px; padding: 14px; margin-bottom: 16px; }
+    .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .toolbar label { font-size: 12px; color: #999; }
+    button { background: #333; color: #ddd; border: 1px solid #444; padding: 7px 13px; border-radius: 5px; cursor: pointer; font: inherit; }
+    button:hover:not(:disabled) { background: #3d3d3d; }
+    button:disabled { background: #2a2a2a; color: #777; border-color: #333; cursor: not-allowed; }
+    pre { background: #111; padding: 10px; border-radius: 4px; white-space: pre-wrap; margin: 12px 0 0; }
     #folderTree { background: #252525; padding: 12px; border-radius: 6px; font-family: ui-monospace, monospace; font-size: 12px; }
     
     .folder-row { 
@@ -43,22 +50,171 @@
       border-left: 1px solid #444; 
     }
     .folder-children.open { display: block; }
+    #dupResults { margin-top: 16px; display: flex; flex-direction: column; gap: 8px; }
+    .dup-group { background: #252525; border-radius: 6px; padding: 8px 10px; }
+    .dup-head { display: flex; align-items: center; gap: 6px; font-weight: bold; color: #8fb; font-size: 12px; margin-bottom: 4px; }
+    .dup-head span { flex: 1; }
+    .dup-row {
+      display: flex; align-items: center; gap: 8px; width: 100%;
+      background: transparent; border: 0; color: #bbb; font: inherit;
+      font-family: ui-monospace, monospace; font-size: 11px; text-align: left;
+      padding: 3px 4px; border-radius: 4px; cursor: pointer; margin: 0;
+    }
+    .dup-row:hover { background: #333; }
+    .dup-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dup-size { flex: 0 0 auto; color: #777; font-size: 10px; }
+    .dup-actions { display: flex; gap: 6px; margin-top: 6px; }
+    button.mini {
+      background: #333; color: #ddd; border: 1px solid #3a3a3a; border-radius: 4px;
+      padding: 4px 10px; font-size: 11px; margin-left: 4px; flex: 0 0 auto; cursor: pointer;
+    }
+    button.mini:hover { background: #444; }
+    button.mini.danger { color: #f99; }
+    button.mini.danger:hover { background: #5a2b2b; }
+
+    /* In-page comparison viewer */
+    #dupViewer {
+      position: fixed; inset: 0; z-index: 50; padding: 16px;
+      background: rgba(0, 0, 0, 0.82);
+      display: flex; align-items: center; justify-content: center;
+    }
+    #dupViewer[hidden] { display: none; }
+    .dup-panel {
+      width: 98vw; height: 96vh; box-sizing: border-box;
+      background: #1c1c1c; border: 1px solid #333; border-radius: 10px;
+      display: flex; flex-direction: column; gap: 8px; padding: 12px;
+    }
+    #dupViewer:fullscreen { padding: 0; background: #000; }
+    #dupViewer:fullscreen .dup-panel {
+      width: 100vw; height: 100vh; border: 0; border-radius: 0;
+    }
+    .dup-panel-head { display: flex; align-items: center; gap: 10px; }
+    .dup-panel-head .title { flex: 1; font-size: 12px; color: #8fb; font-family: ui-monospace, monospace; }
+    #dupCompare {
+      position: relative; flex: 1 1 auto; min-height: 0; border-radius: 8px; overflow: hidden;
+      background: #111 repeating-conic-gradient(#222 0% 25%, #1a1a1a 0% 50%) 50% / 20px 20px;
+      cursor: ew-resize; touch-action: none;
+    }
+    #dupCompare img {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      object-fit: contain; pointer-events: none;
+    }
+    #dupImgA { clip-path: inset(0 50% 0 0); }
+    #dupImgB { clip-path: inset(0 0 0 50%); }
+    #dupDivider {
+      position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; background: #fff;
+      box-shadow: 0 0 6px rgba(0, 0, 0, 0.8); transform: translateX(-50%); pointer-events: none;
+    }
+    .dup-panel-bar {
+      display: flex; align-items: center; gap: 16px; font-size: 11px;
+      font-family: ui-monospace, monospace; color: #aaa;
+    }
+    .dup-panel-bar .side { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .dup-panel-bar .side.right { text-align: right; }
+    .dup-panel-bar .center { flex: 0 0 auto; color: #ddd; }
+    .dup-panel-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+    .dup-panel-actions button { margin: 0; }
+    select {
+      background: #1a1a1a; color: #ddd; border: 1px solid #3a3a3a;
+      border-radius: 4px; padding: 4px 6px; font: inherit; margin-right: 8px;
+    }
+    .muted { color: #888; font-size: 11px; }
     h3 { margin-top: 24px; }
   </style>
 </head>
 <body>
   <h1>Local Image Similarity Index</h1>
-  <button id="pickFolder">Select Image Folder</button>
-  <button id="buildIndex" disabled>Build / Update Index</button>
-  <button id="clearIndex" disabled>Clear Index</button>
-  <pre id="status"></pre>
-  <div id="progressContainer" style="display:none; margin-top: 10px; background: #111; border-radius: 4px; overflow: hidden; height: 22px; position: relative; border: 1px solid #333;">
-    <div id="progressBar" style="background: #3a7bd5; height: 100%; width: 0%; transition: width 0.2s;"></div>
-    <div id="progressText" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; font-size: 11px; color: #fff; text-shadow: 1px 1px 2px #000; font-weight: bold; font-family: ui-monospace, monospace;"></div>
-  </div>
-  <div id="folderInfo" style="display:none">
-    <h3>Folder contents</h3>
+
+  <section class="card">
+    <h2>Folder &amp; index</h2>
+    <div class="toolbar">
+      <button id="pickFolder">Select Image Folder</button>
+      <button id="buildIndex" disabled>Build / Update Index</button>
+      <button id="cancelBuild" disabled>Cancel</button>
+      <button id="clearIndex" disabled>Clear Index</button>
+    </div>
+    <pre id="status"></pre>
+    <div id="progressContainer" style="display:none; margin-top: 10px; background: #111; border-radius: 4px; overflow: hidden; height: 22px; position: relative; border: 1px solid #333;">
+      <div id="progressBar" style="background: #3a7bd5; height: 100%; width: 0%; transition: width 0.2s;"></div>
+      <div id="progressText" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; font-size: 11px; color: #fff; text-shadow: 1px 1px 2px #000; font-weight: bold; font-family: ui-monospace, monospace;"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Duplicates</h2>
+    <div class="toolbar">
+      <label for="dupSensitivity">Match</label>
+      <select id="dupSensitivity" title="How strict duplicate matching should be">
+        <option value="exact" selected>Exact copies</option>
+        <option value="near">Near copies (re-saves)</option>
+        <option value="loose">Loose (crops, variants)</option>
+      </select>
+      <button id="findDuplicates" disabled>Find Duplicates</button>
+      <label for="dupSort">Sort</label>
+      <select id="dupSort" title="Order of the duplicate groups">
+        <option value="difference" selected>Most identical first</option>
+        <option value="size">Largest savings first</option>
+      </select>
+      <label for="deleteMode">Delete action</label>
+      <select id="deleteMode" title="What the delete button in a duplicate group does">
+        <option value="trash" selected>Move to _duplicate-trash</option>
+        <option value="permanent">Delete permanently</option>
+      </select>
+      <button id="enableDelete">Enable delete</button>
+    </div>
+    <div id="dupResults"></div>
+  </section>
+
+  <section class="card" id="folderInfo" style="display:none">
+    <h2>Folder contents</h2>
     <div id="folderTree"></div>
+  </section>
+
+  <section class="card">
+    <h2>Model cache</h2>
+    <div class="toolbar">
+      <button id="clearCache">Clear Model Cache</button>
+    </div>
+    <div class="muted" style="margin-top:8px">Downloaded CLIP weights (~150–290 MB). Your image index is untouched.</div>
+  </section>
+
+  <div id="dupViewer" hidden>
+    <div class="dup-panel">
+      <div class="dup-panel-head">
+        <span class="title" id="dupTitle"></span>
+        <span class="muted" id="dupPos"></span>
+        <button id="dupFullscreen" class="mini">⛶ fullscreen (f)</button>
+        <button id="dupClose" class="mini" title="Close the comparison view (Esc)">✕ close</button>
+      </div>
+      <div id="dupCompare">
+        <img id="dupImgA" alt="">
+        <img id="dupImgB" alt="">
+        <div id="dupDivider"></div>
+      </div>
+      <div class="dup-panel-bar">
+        <div class="side">
+          <div>A</div>
+          <div id="dupNameA"></div>
+          <div class="muted" id="dupMetaA"></div>
+        </div>
+        <div class="center" id="dupMatch"></div>
+        <div class="side right">
+          <div>B</div>
+          <div id="dupNameB"></div>
+          <div class="muted" id="dupMetaB"></div>
+        </div>
+      </div>
+      <div class="dup-panel-actions">
+        <button id="dupPrevGroup" class="mini">◀◀ group</button>
+        <button id="dupPrev" class="mini">◀ file</button>
+        <button id="dupDelA" class="mini danger">delete A</button>
+        <button id="dupDelB" class="mini danger">delete B</button>
+        <button id="dupKeep" class="mini">keep both</button>
+        <button id="dupNext" class="mini">file ▶</button>
+        <button id="dupNextGroup" class="mini">group ▶▶</button>
+        <button id="dupCloseBottom" class="mini" title="Close the comparison view (Esc)">✕ close (esc)</button>
+      </div>
+    </div>
   </div>
   <script src="options.js" type="module"></script>
 </body>

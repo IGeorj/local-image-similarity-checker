@@ -1,9 +1,6 @@
-web-ext-artifacts
+node_modules/
+dist/
+web-ext-artifacts/
 .DS_Store
-nod
-node_modules
-.vscode
-.vs
-srcpagesoptionsbuild
-srcpagespopupbuild
-srcpagesmessagesbuild
+.vs/
+.vscode/

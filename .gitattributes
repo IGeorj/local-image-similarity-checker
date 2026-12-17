@@ -1,0 +1,6 @@
+# Normalise line endings so builds on Windows don't show whole-file diffs.
+* text=auto eol=lf
+
+# Binary-ish assets
+*.png binary
+*.wasm binary
